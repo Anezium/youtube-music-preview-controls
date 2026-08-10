@@ -1,0 +1,460 @@
+// ==UserScript==
+// @name         YouTube Music Preview Sound Button
+// @namespace    https://github.com/AneziaLabs
+// @version      1.1.1
+// @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
+// @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
+// @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
+// @downloadURL  https://raw.githubusercontent.com/Anezium/youtube-music-preview-controls/main/youtube-music-preview-controls.user.js
+// @updateURL    https://raw.githubusercontent.com/Anezium/youtube-music-preview-controls/main/youtube-music-preview-controls.user.js
+// @match        https://www.youtube.com/*
+// @run-at       document-idle
+// @grant        unsafeWindow
+// @noframes
+// ==/UserScript==
+
+(() => {
+  "use strict";
+
+  const pageWindow = typeof unsafeWindow === "undefined" ? window : unsafeWindow;
+  const pageDocument = pageWindow.document;
+  const CONTROLS_SELECTOR = "yt-inline-player-controls";
+  const NATIVE_MUTE_SELECTOR = "yt-mute-toggle-button, ytm-mute-button";
+  const BUTTON_CLASS = "anez-youtube-preview-sound";
+  const SEEK_CLASS = "anez-youtube-preview-seek";
+  const STYLE_ID = "anez-youtube-preview-sound-style";
+  const guardedVideos = new WeakMap();
+
+  function installStyles() {
+    if (pageDocument.getElementById(STYLE_ID)) return;
+
+    const style = pageDocument.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = `
+      .${BUTTON_CLASS} {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        z-index: 10000;
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.72);
+        cursor: pointer;
+        pointer-events: auto;
+        transition: background-color 120ms ease, transform 120ms ease, opacity 120ms ease;
+      }
+
+      .${BUTTON_CLASS}:hover {
+        background: rgba(0, 0, 0, 0.9);
+        transform: scale(1.05);
+      }
+
+      .${BUTTON_CLASS}:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
+      }
+
+      .${BUTTON_CLASS}:disabled {
+        cursor: default;
+        opacity: 0.45;
+        transform: none;
+      }
+
+      .${BUTTON_CLASS} svg {
+        width: 24px;
+        height: 24px;
+        overflow: visible;
+      }
+
+      .${SEEK_CLASS} {
+        --anez-progress: 0%;
+        position: absolute;
+        right: 52px;
+        bottom: 7px;
+        left: 12px;
+        z-index: 10000;
+        width: auto;
+        height: 18px;
+        margin: 0;
+        padding: 0;
+        appearance: none;
+        -webkit-appearance: none;
+        background: transparent;
+        cursor: pointer;
+        pointer-events: auto;
+      }
+
+      .${SEEK_CLASS}:disabled {
+        cursor: default;
+        opacity: 0.45;
+      }
+
+      .${SEEK_CLASS}::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 999px;
+        background:
+          linear-gradient(to right, #f03 0 var(--anez-progress), rgba(255, 255, 255, 0.45) var(--anez-progress) 100%);
+      }
+
+      .${SEEK_CLASS}::-webkit-slider-thumb {
+        width: 14px;
+        height: 14px;
+        margin-top: -5px;
+        border: 2px solid #fff;
+        border-radius: 50%;
+        appearance: none;
+        -webkit-appearance: none;
+        background: #f03;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+        opacity: 0;
+        transition: opacity 100ms ease, transform 100ms ease;
+      }
+
+      .${SEEK_CLASS}:hover::-webkit-slider-thumb,
+      .${SEEK_CLASS}:focus-visible::-webkit-slider-thumb,
+      .${SEEK_CLASS}[data-seeking="true"]::-webkit-slider-thumb {
+        opacity: 1;
+      }
+
+      .${SEEK_CLASS}:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
+        border-radius: 4px;
+      }
+    `;
+    (pageDocument.head || pageDocument.documentElement).append(style);
+  }
+
+  function getInlinePlayer(controls) {
+    const preview = controls.closest("ytd-video-preview");
+    const playerHost =
+      preview?.querySelector("ytd-player#inline-player") ||
+      pageDocument.querySelector("ytd-player#inline-player");
+
+    try {
+      return playerHost?.getPlayer?.() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getInlineVideo(controls) {
+    const preview = controls.closest("ytd-video-preview");
+    return (
+      preview?.querySelector("ytd-player#inline-player video.html5-main-video") ||
+      preview?.querySelector("video.html5-main-video") ||
+      preview?.querySelector("video") ||
+      null
+    );
+  }
+
+  function guardVideoMute(video, audible) {
+    let state = guardedVideos.get(video);
+
+    if (!state) {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        pageWindow.HTMLMediaElement.prototype,
+        "muted",
+      );
+      if (!descriptor?.get || !descriptor?.set) return false;
+
+      state = { audible: false, descriptor };
+      try {
+        Object.defineProperty(video, "muted", {
+          configurable: true,
+          enumerable: descriptor.enumerable,
+          get() {
+            return descriptor.get.call(this);
+          },
+          set(value) {
+            if (state.audible && Boolean(value)) return;
+            descriptor.set.call(this, value);
+          },
+        });
+        guardedVideos.set(video, state);
+      } catch {
+        return false;
+      }
+    }
+
+    state.audible = audible;
+    try {
+      state.descriptor.set.call(video, !audible);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function isActuallyMuted(controls) {
+    const video = getInlineVideo(controls);
+    if (video) return video.muted || video.volume <= 0;
+
+    const player = getInlinePlayer(controls);
+    try {
+      return player?.isMuted?.() !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  function setSoundState(controls, audible) {
+    const player = getInlinePlayer(controls);
+    const video = getInlineVideo(controls);
+
+    if (video) guardVideoMute(video, audible);
+
+    try {
+      if (audible) {
+        const currentVolume = Number(player?.getVolume?.());
+        if (!Number.isFinite(currentVolume) || currentVolume <= 0) {
+          player?.setVolume?.(50);
+        }
+        player?.unMute?.();
+      } else {
+        player?.mute?.();
+      }
+    } catch {
+      // The media-element fallback below still works when YouTube's facade does not.
+    }
+
+    if (!video) return;
+
+    try {
+      if (audible) {
+        if (!Number.isFinite(video.volume) || video.volume <= 0) video.volume = 0.5;
+        video.defaultMuted = false;
+        video.muted = false;
+        const playResult = video.play?.();
+        playResult?.catch?.(() => {});
+      } else {
+        video.muted = true;
+      }
+    } catch {
+      // YouTube may replace the media element while the preview is starting.
+    }
+  }
+
+  function createIcon(muted) {
+    const svg = pageDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+
+    const speaker = pageDocument.createElementNS("http://www.w3.org/2000/svg", "path");
+    speaker.setAttribute("d", "M4 9v6h4l5 4V5L8 9H4Z");
+    speaker.setAttribute("fill", "currentColor");
+    svg.append(speaker);
+
+    const sound = pageDocument.createElementNS("http://www.w3.org/2000/svg", "path");
+    sound.setAttribute("fill", "none");
+    sound.setAttribute("stroke", "currentColor");
+    sound.setAttribute("stroke-width", "2");
+    sound.setAttribute("stroke-linecap", "round");
+
+    if (muted) {
+      sound.setAttribute("d", "m16.5 9 5 5m0-5-5 5");
+    } else {
+      sound.setAttribute("d", "M16 8.8a4 4 0 0 1 0 6.4M19 6a8 8 0 0 1 0 12");
+    }
+
+    svg.append(sound);
+    return svg;
+  }
+
+  function updateButton(controls, button) {
+    const player = getInlinePlayer(controls);
+    const video = getInlineVideo(controls);
+    let muted = isActuallyMuted(controls);
+    let playable = false;
+
+    try {
+      playable =
+        player?.getVideoData?.()?.isPlayable === true ||
+        Boolean(video && video.readyState >= 1);
+    } catch {
+      playable = false;
+    }
+
+    button.disabled = !playable;
+    button.setAttribute(
+      "aria-label",
+      muted
+        ? "Activer le son de l\u2019aper\u00e7u"
+        : "Couper le son de l\u2019aper\u00e7u",
+    );
+    button.title = button.getAttribute("aria-label");
+
+    const nextState = muted ? "muted" : "audible";
+    if (button.dataset.soundState !== nextState) {
+      button.dataset.soundState = nextState;
+      button.replaceChildren(createIcon(muted));
+    }
+  }
+
+  function createButton(controls) {
+    const button = pageDocument.createElement("button");
+    button.type = "button";
+    button.className = BUTTON_CLASS;
+
+    for (const eventName of ["pointerdown", "mousedown", "mouseup"]) {
+      button.addEventListener(eventName, (event) => event.stopPropagation());
+    }
+
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const audible = isActuallyMuted(controls);
+      button.dataset.requestedSound = audible ? "audible" : "muted";
+      setSoundState(controls, audible);
+
+      for (const delay of [0, 50, 250, 750, 1500]) {
+        pageWindow.setTimeout(() => {
+          if (!button.isConnected) return;
+          if (button.dataset.requestedSound === "audible") {
+            setSoundState(controls, true);
+          }
+          updateButton(controls, button);
+        }, delay);
+      }
+    });
+
+    updateButton(controls, button);
+    return button;
+  }
+
+  function formatTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+    const whole = Math.floor(seconds);
+    const minutes = Math.floor(whole / 60);
+    return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
+  }
+
+  function getTiming(controls) {
+    const player = getInlinePlayer(controls);
+    const video = getInlineVideo(controls);
+    let currentTime = Number.NaN;
+    let duration = Number.NaN;
+
+    try {
+      currentTime = Number(player?.getCurrentTime?.());
+      duration = Number(player?.getDuration?.());
+    } catch {
+      // Use the media-element values below.
+    }
+
+    if (!Number.isFinite(currentTime)) currentTime = Number(video?.currentTime);
+    if (!Number.isFinite(duration) || duration <= 0) duration = Number(video?.duration);
+    return { currentTime, duration };
+  }
+
+  function seekTo(controls, seconds) {
+    const player = getInlinePlayer(controls);
+    const video = getInlineVideo(controls);
+
+    try {
+      player?.seekTo?.(seconds, true);
+    } catch {
+      // The direct media seek below is the fallback.
+    }
+
+    try {
+      if (video && Number.isFinite(video.duration)) video.currentTime = seconds;
+    } catch {
+      // Ignore transient seeks while YouTube swaps the preview video.
+    }
+  }
+
+  function updateSeek(controls, seek) {
+    const { currentTime, duration } = getTiming(controls);
+    const ready = Number.isFinite(duration) && duration > 0;
+    seek.disabled = !ready;
+    if (!ready || seek.dataset.seeking === "true") return;
+
+    const safeTime = Math.min(Math.max(Number.isFinite(currentTime) ? currentTime : 0, 0), duration);
+    const progress = Math.round((safeTime / duration) * 1000);
+    seek.value = String(progress);
+    seek.style.setProperty("--anez-progress", `${progress / 10}%`);
+    seek.setAttribute("aria-valuetext", `${formatTime(safeTime)} / ${formatTime(duration)}`);
+    seek.title = `${formatTime(safeTime)} / ${formatTime(duration)}`;
+  }
+
+  function createSeek(controls) {
+    const seek = pageDocument.createElement("input");
+    seek.type = "range";
+    seek.className = SEEK_CLASS;
+    seek.min = "0";
+    seek.max = "1000";
+    seek.step = "1";
+    seek.value = "0";
+    seek.setAttribute("aria-label", "Position de l\u2019aper\u00e7u vid\u00e9o");
+
+    for (const eventName of ["click", "mousedown", "mouseup", "pointerdown", "pointerup"]) {
+      seek.addEventListener(eventName, (event) => event.stopPropagation());
+    }
+
+    seek.addEventListener("pointerdown", () => {
+      seek.dataset.seeking = "true";
+    });
+
+    const applySeek = () => {
+      const { duration } = getTiming(controls);
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      const progress = Number(seek.value) / 1000;
+      seek.style.setProperty("--anez-progress", `${progress * 100}%`);
+      seekTo(controls, progress * duration);
+    };
+
+    seek.addEventListener("input", applySeek);
+    seek.addEventListener("change", () => {
+      applySeek();
+      seek.dataset.seeking = "false";
+      updateSeek(controls, seek);
+    });
+    seek.addEventListener("pointerup", () => {
+      seek.dataset.seeking = "false";
+      updateSeek(controls, seek);
+    });
+
+    updateSeek(controls, seek);
+    return seek;
+  }
+
+  function reconcileControls(controls) {
+    const customButton = controls.querySelector(`.${BUTTON_CLASS}`);
+    const customSeek = controls.querySelector(`.${SEEK_CLASS}`);
+
+    if (controls.querySelector(NATIVE_MUTE_SELECTOR)) {
+      customButton?.remove();
+      customSeek?.remove();
+      return;
+    }
+
+    const button = customButton || createButton(controls);
+    if (!customButton) controls.append(button);
+    const seek = customSeek || createSeek(controls);
+    if (!customSeek) controls.append(seek);
+    updateButton(controls, button);
+    updateSeek(controls, seek);
+  }
+
+  function scan() {
+    pageDocument.querySelectorAll(CONTROLS_SELECTOR).forEach(reconcileControls);
+  }
+
+  installStyles();
+  scan();
+
+  const observer = new MutationObserver(scan);
+  observer.observe(pageDocument.documentElement, { childList: true, subtree: true });
+
+  // The inline player can change mute state without mutating its controls DOM.
+  pageWindow.setInterval(scan, 250);
+})();
