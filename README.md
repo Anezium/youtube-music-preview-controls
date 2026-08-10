@@ -2,6 +2,8 @@
 
 A small Tampermonkey userscript that restores sound and seeking controls on YouTube inline previews when YouTube hides them for music-classified videos.
 
+![YouTube music inline preview with restored sound and seek controls](assets/youtube-music-preview-controls.png)
+
 ## Features
 
 - Adds a mute/unmute button to affected music previews.
