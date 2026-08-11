@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.2.2
+// @version      1.2.3
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -24,6 +24,8 @@
   const SEEK_CLASS = "anez-youtube-preview-seek";
   const STYLE_ID = "anez-youtube-preview-sound-style";
   const guardedVideos = new Map();
+  const seekStates = new WeakMap();
+  const activeSeekPointers = new Map();
   let preferredAudible = null;
 
   function installStyles() {
@@ -450,9 +452,73 @@
     seek.title = `${formatTime(safeTime)} / ${formatTime(duration)}`;
   }
 
+  function getSeekFromEvent(event) {
+    return event.composedPath().find((node) => node?.matches?.(`.${SEEK_CLASS}`)) || null;
+  }
+
+  function seekFromPointer(seek, clientX) {
+    const state = seekStates.get(seek);
+    if (!state) return;
+
+    const rect = seek.getBoundingClientRect();
+    if (!Number.isFinite(rect.width) || rect.width <= 0) return;
+    const progress = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
+    seek.value = String(Math.round(progress * 1000));
+    seek.style.setProperty("--anez-progress", `${progress * 100}%`);
+
+    const { duration } = getTiming(state.controls);
+    if (Number.isFinite(duration) && duration > 0) {
+      seekTo(state.controls, progress * duration);
+    }
+  }
+
+  function handleSeekPointer(event) {
+    const capturedSeek = activeSeekPointers.get(event.pointerId);
+    const seek = capturedSeek || getSeekFromEvent(event);
+    if (!seek) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+
+    if (event.type === "pointerdown") {
+      activeSeekPointers.set(event.pointerId, seek);
+      seek.dataset.seeking = "true";
+      seek.focus?.({ preventScroll: true });
+      try {
+        seek.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Pointer capture is optional; the window-level map still tracks the drag.
+      }
+      seekFromPointer(seek, event.clientX);
+      return;
+    }
+
+    if (event.type === "pointermove") {
+      if (capturedSeek) seekFromPointer(seek, event.clientX);
+      return;
+    }
+
+    if (event.type === "pointerup") seekFromPointer(seek, event.clientX);
+    seek.dataset.seeking = "false";
+    activeSeekPointers.delete(event.pointerId);
+    try {
+      seek.releasePointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore capture loss when YouTube replaces the preview during a drag.
+    }
+
+    const state = seekStates.get(seek);
+    if (state) updateSeek(state.controls, seek);
+  }
+
+  function shieldSeekCompatibilityEvent(event) {
+    if (!getSeekFromEvent(event)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+
   function createSeek(controls) {
     const seek = pageDocument.createElement("input");
-    let soundBeforeSeek = null;
     seek.type = "range";
     seek.className = SEEK_CLASS;
     seek.min = "0";
@@ -461,31 +527,7 @@
     seek.value = "0";
     seek.setAttribute("aria-label", "Position de l\u2019aper\u00e7u vid\u00e9o");
 
-    for (const eventName of ["click", "mousedown", "mouseup", "pointerdown", "pointerup"]) {
-      seek.addEventListener(eventName, (event) => event.stopPropagation());
-    }
-
-    seek.addEventListener("pointerdown", () => {
-      soundBeforeSeek = preferredAudible ?? !isActuallyMuted(controls);
-      seek.dataset.seeking = "true";
-    });
-
-    const restoreSoundAfterSeek = () => {
-      const audible = soundBeforeSeek;
-      soundBeforeSeek = null;
-      if (audible === null) return;
-
-      if (preferredAudible === null) preferredAudible = audible;
-      for (const delay of [0, 50, 250, 750, 1500]) {
-        pageWindow.setTimeout(() => {
-          if (!seek.isConnected || preferredAudible !== audible) return;
-          const button = controls.querySelector(`.${BUTTON_CLASS}`);
-          if (button) button.dataset.requestedSound = audible ? "audible" : "muted";
-          setSoundState(controls, audible);
-          if (button) updateButton(controls, button);
-        }, delay);
-      }
-    };
+    seekStates.set(seek, { controls });
 
     const applySeek = () => {
       const { duration } = getTiming(controls);
@@ -501,12 +543,6 @@
       seek.dataset.seeking = "false";
       updateSeek(controls, seek);
     });
-    seek.addEventListener("pointerup", () => {
-      seek.dataset.seeking = "false";
-      updateSeek(controls, seek);
-      restoreSoundAfterSeek();
-    });
-
     updateSeek(controls, seek);
     return seek;
   }
@@ -557,6 +593,12 @@
   }
 
   installStyles();
+  for (const eventName of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+    pageWindow.addEventListener(eventName, handleSeekPointer, true);
+  }
+  for (const eventName of ["mousedown", "mouseup", "click", "dblclick"]) {
+    pageWindow.addEventListener(eventName, shieldSeekCompatibilityEvent, true);
+  }
   pageDocument.addEventListener("click", handleNativeMuteClick, true);
   scan();
 
