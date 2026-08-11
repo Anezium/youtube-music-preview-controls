@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.1.2
+// @version      1.2.0
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -24,6 +24,7 @@
   const SEEK_CLASS = "anez-youtube-preview-seek";
   const STYLE_ID = "anez-youtube-preview-sound-style";
   const guardedVideos = new Map();
+  let preferredAudible = null;
 
   function installStyles() {
     if (pageDocument.getElementById(STYLE_ID)) return;
@@ -278,6 +279,23 @@
     }
   }
 
+  function syncSoundPreference(controls, customButton = null) {
+    if (preferredAudible === null) return;
+
+    if (customButton) {
+      customButton.dataset.requestedSound = preferredAudible ? "audible" : "muted";
+    }
+
+    const video = getInlineVideo(controls);
+    if (isActuallyMuted(controls) === preferredAudible) {
+      setSoundState(controls, preferredAudible);
+    } else if (customButton && preferredAudible && video) {
+      guardVideoMute(video, controls);
+    } else if (!preferredAudible && video) {
+      releaseVideoMute(video);
+    }
+  }
+
   function createIcon(muted) {
     const svg = pageDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -349,13 +367,14 @@
       event.stopPropagation();
 
       const audible = isActuallyMuted(controls);
+      preferredAudible = audible;
       button.dataset.requestedSound = audible ? "audible" : "muted";
       setSoundState(controls, audible);
 
       for (const delay of [0, 50, 250, 750, 1500]) {
         pageWindow.setTimeout(() => {
           if (!button.isConnected) return;
-          if (button.dataset.requestedSound === "audible") {
+          if (preferredAudible && button.dataset.requestedSound === "audible") {
             setSoundState(controls, true);
           }
           updateButton(controls, button);
@@ -473,6 +492,11 @@
       if (video) releaseVideoMute(video);
       customButton?.remove();
       customSeek?.remove();
+      if (preferredAudible === null) {
+        preferredAudible = !isActuallyMuted(controls);
+      } else {
+        syncSoundPreference(controls);
+      }
       return;
     }
 
@@ -480,8 +504,21 @@
     if (!customButton) controls.append(button);
     const seek = customSeek || createSeek(controls);
     if (!customSeek) controls.append(seek);
+    syncSoundPreference(controls, button);
     updateButton(controls, button);
     updateSeek(controls, seek);
+  }
+
+  function handleNativeMuteClick(event) {
+    const eventPath = event.composedPath();
+    const nativeButton = eventPath.find((node) => node?.matches?.(NATIVE_MUTE_SELECTOR));
+    const controls =
+      nativeButton?.closest?.(CONTROLS_SELECTOR) ||
+      eventPath.find((node) => node?.matches?.(CONTROLS_SELECTOR));
+    if (!controls) return;
+
+    // Capture the state before YouTube handles the click: the desired state is its inverse.
+    preferredAudible = isActuallyMuted(controls);
   }
 
   function scan() {
@@ -492,6 +529,7 @@
   }
 
   installStyles();
+  pageDocument.addEventListener("click", handleNativeMuteClick, true);
   scan();
 
   const observer = new MutationObserver(scan);

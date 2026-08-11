@@ -7,6 +7,7 @@ A small Tampermonkey userscript that restores sound and seeking controls on YouT
 ## Features
 
 - Adds a mute/unmute button to affected music previews.
+- Keeps that button synchronized with YouTube's native mute button on regular previews.
 - Adds a clickable, draggable, and keyboard-accessible seek bar.
 - Works around YouTube reporting the inline player as unmuted while keeping the underlying media element muted.
 - Leaves YouTube's native controls untouched when they are already available.
@@ -26,6 +27,9 @@ Hover a YouTube video thumbnail to start its inline preview. On affected music v
 - Use the button in the upper-right corner to enable or disable sound.
 - Click or drag the progress bar along the bottom to seek.
 - Focus the progress bar and use the arrow keys for keyboard seeking.
+
+The sound choice is shared between music previews and regular previews: changing either
+mute button updates the state used by the other player.
 
 ## Why this exists
 
