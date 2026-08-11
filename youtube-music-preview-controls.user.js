@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.1.1
+// @version      1.1.2
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -23,7 +23,7 @@
   const BUTTON_CLASS = "anez-youtube-preview-sound";
   const SEEK_CLASS = "anez-youtube-preview-seek";
   const STYLE_ID = "anez-youtube-preview-sound-style";
-  const guardedVideos = new WeakMap();
+  const guardedVideos = new Map();
 
   function installStyles() {
     if (pageDocument.getElementById(STYLE_ID)) return;
@@ -154,7 +154,37 @@
     );
   }
 
-  function guardVideoMute(video, audible) {
+  function isMuteGuardActive(video, state) {
+    const controls = state.controls;
+    return Boolean(
+      state.audible &&
+      controls?.isConnected &&
+      !controls.querySelector(NATIVE_MUTE_SELECTOR) &&
+      controls.querySelector(`.${BUTTON_CLASS}`)?.dataset.requestedSound === "audible" &&
+      getInlineVideo(controls) === video
+    );
+  }
+
+  function releaseVideoMute(video) {
+    const state = guardedVideos.get(video);
+
+    if (!state) return;
+
+    state.audible = false;
+    state.controls = null;
+    try {
+      delete video.muted;
+    } catch {
+      try {
+        Object.defineProperty(video, "muted", state.descriptor);
+      } catch {
+        // The guard is disabled even if YouTube made the property non-configurable.
+      }
+    }
+    guardedVideos.delete(video);
+  }
+
+  function guardVideoMute(video, controls) {
     let state = guardedVideos.get(video);
 
     if (!state) {
@@ -164,7 +194,7 @@
       );
       if (!descriptor?.get || !descriptor?.set) return false;
 
-      state = { audible: false, descriptor };
+      state = { audible: false, controls: null, descriptor };
       try {
         Object.defineProperty(video, "muted", {
           configurable: true,
@@ -173,7 +203,7 @@
             return descriptor.get.call(this);
           },
           set(value) {
-            if (state.audible && Boolean(value)) return;
+            if (Boolean(value) && isMuteGuardActive(video, state)) return;
             descriptor.set.call(this, value);
           },
         });
@@ -183,9 +213,10 @@
       }
     }
 
-    state.audible = audible;
+    state.controls = controls;
+    state.audible = true;
     try {
-      state.descriptor.set.call(video, !audible);
+      state.descriptor.set.call(video, false);
       return true;
     } catch {
       return false;
@@ -208,7 +239,13 @@
     const player = getInlinePlayer(controls);
     const video = getInlineVideo(controls);
 
-    if (video) guardVideoMute(video, audible);
+    if (video) {
+      if (audible && !controls.querySelector(NATIVE_MUTE_SELECTOR)) {
+        guardVideoMute(video, controls);
+      } else {
+        releaseVideoMute(video);
+      }
+    }
 
     try {
       if (audible) {
@@ -432,6 +469,8 @@
     const customSeek = controls.querySelector(`.${SEEK_CLASS}`);
 
     if (controls.querySelector(NATIVE_MUTE_SELECTOR)) {
+      const video = getInlineVideo(controls);
+      if (video) releaseVideoMute(video);
       customButton?.remove();
       customSeek?.remove();
       return;
@@ -447,6 +486,9 @@
 
   function scan() {
     pageDocument.querySelectorAll(CONTROLS_SELECTOR).forEach(reconcileControls);
+    for (const [video, state] of guardedVideos) {
+      if (!isMuteGuardActive(video, state)) releaseVideoMute(video);
+    }
   }
 
   installStyles();
