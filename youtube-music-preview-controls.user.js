@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.2.3
+// @version      1.2.4
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -20,6 +20,7 @@
   const pageDocument = pageWindow.document;
   const CONTROLS_SELECTOR = "yt-inline-player-controls";
   const NATIVE_MUTE_SELECTOR = "yt-mute-toggle-button, ytm-mute-button";
+  const NATIVE_SEEK_SELECTOR = 'yt-progress-bar [role="slider"]';
   const BUTTON_CLASS = "anez-youtube-preview-sound";
   const SEEK_CLASS = "anez-youtube-preview-seek";
   const STYLE_ID = "anez-youtube-preview-sound-style";
@@ -453,18 +454,32 @@
   }
 
   function getSeekFromEvent(event) {
-    return event.composedPath().find((node) => node?.matches?.(`.${SEEK_CLASS}`)) || null;
+    const selector = `.${SEEK_CLASS}, ${CONTROLS_SELECTOR} ${NATIVE_SEEK_SELECTOR}`;
+    return event.composedPath().find((node) => node?.matches?.(selector)) || null;
+  }
+
+  function getSeekState(seek) {
+    let state = seekStates.get(seek);
+    if (state) return state;
+
+    const controls = seek.closest?.(CONTROLS_SELECTOR);
+    if (!controls) return null;
+    state = { controls, custom: seek.matches(`.${SEEK_CLASS}`) };
+    seekStates.set(seek, state);
+    return state;
   }
 
   function seekFromPointer(seek, clientX) {
-    const state = seekStates.get(seek);
+    const state = getSeekState(seek);
     if (!state) return;
 
     const rect = seek.getBoundingClientRect();
     if (!Number.isFinite(rect.width) || rect.width <= 0) return;
     const progress = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
-    seek.value = String(Math.round(progress * 1000));
-    seek.style.setProperty("--anez-progress", `${progress * 100}%`);
+    if (state.custom) {
+      seek.value = String(Math.round(progress * 1000));
+      seek.style.setProperty("--anez-progress", `${progress * 100}%`);
+    }
 
     const { duration } = getTiming(state.controls);
     if (Number.isFinite(duration) && duration > 0) {
@@ -507,8 +522,8 @@
       // Ignore capture loss when YouTube replaces the preview during a drag.
     }
 
-    const state = seekStates.get(seek);
-    if (state) updateSeek(state.controls, seek);
+    const state = getSeekState(seek);
+    if (state?.custom) updateSeek(state.controls, seek);
   }
 
   function shieldSeekCompatibilityEvent(event) {
@@ -527,7 +542,7 @@
     seek.value = "0";
     seek.setAttribute("aria-label", "Position de l\u2019aper\u00e7u vid\u00e9o");
 
-    seekStates.set(seek, { controls });
+    seekStates.set(seek, { controls, custom: true });
 
     const applySeek = () => {
       const { duration } = getTiming(controls);
@@ -550,6 +565,8 @@
   function reconcileControls(controls) {
     const customButton = controls.querySelector(`.${BUTTON_CLASS}`);
     const customSeek = controls.querySelector(`.${SEEK_CLASS}`);
+    const nativeSeek = controls.querySelector(NATIVE_SEEK_SELECTOR);
+    if (nativeSeek) seekStates.set(nativeSeek, { controls, custom: false });
 
     if (controls.querySelector(NATIVE_MUTE_SELECTOR)) {
       const video = getInlineVideo(controls);
