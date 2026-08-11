@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.2.0
+// @version      1.2.1
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -226,14 +226,22 @@
 
   function isActuallyMuted(controls) {
     const video = getInlineVideo(controls);
-    if (video) return video.muted || video.volume <= 0;
-
     const player = getInlinePlayer(controls);
+    let playerMuted = null;
+
     try {
-      return player?.isMuted?.() !== false;
+      const state = player?.isMuted?.();
+      if (state === true || state === false) playerMuted = state;
     } catch {
-      return true;
+      // The media element remains a useful source of truth below.
     }
+
+    if (video) {
+      const videoMuted = video.muted || video.volume <= 0;
+      return playerMuted === null ? videoMuted : videoMuted || playerMuted;
+    }
+
+    return playerMuted ?? true;
   }
 
   function setSoundState(controls, audible) {
