@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Music Preview Sound Button
 // @namespace    https://github.com/AneziaLabs
-// @version      1.2.4
+// @version      1.2.5
 // @description  Restores sound and an interactive seek bar on YouTube inline previews when YouTube hides its native controls for music videos.
 // @homepageURL  https://github.com/Anezium/youtube-music-preview-controls
 // @supportURL   https://github.com/Anezium/youtube-music-preview-controls/issues
@@ -592,10 +592,16 @@
 
   function handleNativeMuteClick(event) {
     const eventPath = event.composedPath();
-    const nativeButton = eventPath.find((node) => node?.matches?.(NATIVE_MUTE_SELECTOR));
+    const nativeButton = eventPath.find(
+      (node) => node?.matches?.(NATIVE_MUTE_SELECTOR) || node?.closest?.(NATIVE_MUTE_SELECTOR),
+    );
+    // Only the native mute button flips the preference: every other control in the
+    // inline overlay (subtitles, expand, …) must leave the sound state untouched.
+    if (!nativeButton) return;
+
     const controls =
-      nativeButton?.closest?.(CONTROLS_SELECTOR) ||
-      eventPath.find((node) => node?.matches?.(CONTROLS_SELECTOR));
+      nativeButton.closest?.(NATIVE_MUTE_SELECTOR)?.closest?.(CONTROLS_SELECTOR) ||
+      nativeButton.closest?.(CONTROLS_SELECTOR);
     if (!controls) return;
 
     // Capture the state before YouTube handles the click: the desired state is its inverse.
